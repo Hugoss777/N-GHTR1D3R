@@ -1,0 +1,103 @@
+# FVG + OB BOT - запуск на GitHub Actions
+#
+# Положи файл ТОЧНО сюда: .github/workflows/fvg_ob_bot.yml
+# В корне репозитория должны лежать: fvg_ob_bot.py и fvg_ob_config.yml
+#
+# Как работает:
+#   * Джоб живёт до 6 часов, бот работает ~5ч40м и сам запускает следующий запуск.
+#   * concurrency: одновременно работает только один запуск.
+#   * Состояние (fvg_ob_state.json) и журнал (fvg_ob_journal.csv) переносятся между запусками через кэш.
+#   * Журнал и лог выгружаются как артефакт: Actions -> запуск -> Artifacts.
+#   * Cron раз в 6 часов - страховка, если цепочка самоперезапуска оборвалась.
+#
+# Секреты (Settings -> Secrets and variables -> Actions -> Secrets):
+#   TELEGRAM_TOKEN, TELEGRAM_CHAT_ID
+#
+# Аварийный выключатель (Settings -> Secrets and variables -> Actions -> Variables):
+#   BOT_ENABLED = false  -> новые запуски не стартуют. Текущий можно остановить кнопкой Cancel.
+
+name: FVG OB Bot
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: fvg-ob-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write   # нужно, чтобы запустить следующий запуск после завершения этого
+
+jobs:
+  run-bot:
+    if: ${{ vars.BOT_ENABLED != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install ccxt pandas numpy requests pyyaml
+
+      - name: Restore state and journal
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            fvg_ob_state.json
+            fvg_ob_journal.csv
+          key: fvg-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fvg-state-
+
+      - name: Run bot
+        id: bot
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          start=$(date +%s)
+          timeout -s INT 340m python fvg_ob_bot.py || code=$?
+          elapsed=$(( $(date +%s) - start ))
+          echo "bot exit code: ${code:-0}, worked ${elapsed}s"
+          # Перезапускаем себя только если бот реально проработал (защита от цикла быстрых падений).
+          if [ "$elapsed" -ge 1800 ]; then
+            echo "restart=true" >> "$GITHUB_OUTPUT"
+          fi
+          # 0 = штатно, 124 = вышло время (ожидаемо). Остальное = ошибка.
+          [ "${code:-0}" -eq 0 ] || [ "${code:-0}" -eq 124 ]
+
+      - name: Save state and journal
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            fvg_ob_state.json
+            fvg_ob_journal.csv
+          key: fvg-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload journal and log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fvg-ob-journal-${{ github.run_id }}
+          path: |
+            fvg_ob_journal.csv
+            fvg_ob_bot.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Start next run
+        if: ${{ !cancelled() && steps.bot.outputs.restart == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run fvg_ob_bot.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
