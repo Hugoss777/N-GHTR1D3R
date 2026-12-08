@@ -1,0 +1,118 @@
+# FVG + OB BOT - запуск на GitHub Actions, цепочка запусков без пропусков
+#
+# Положи файл ТОЧНО сюда: .github/workflows/smart_bot_2.yml
+# В корне репозитория должны лежать: smart_bot_2.py и smart_bot_2_config.yml
+#
+# Как работает:
+#   * Каждый запуск в самом начале ставит СЛЕДУЮЩИЙ запуск в очередь (concurrency не даёт им идти одновременно).
+#   * Cron раз в час - страховка: если цепочка оборвалась, запуск появится в течение часа.
+#   * Ночная пауза: с 00:00 до 06:00 по Стамбулу бот не работает, запуски не ставятся.
+#     Последний запуск перед полуночью останавливается до 00:00.
+#   * Выключатель: Settings -> Variables -> BOT_ENABLED = false.
+#
+# Секреты (Settings -> Secrets and variables -> Actions -> Secrets):
+#   TELEGRAM_TOKEN, TELEGRAM_CHAT_ID
+
+name: Smart bot 2.0
+
+on:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: fvg-ob-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  run-bot:
+    if: ${{ vars.BOT_ENABLED != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check active hours (Istanbul)
+        id: window
+        run: |
+          H=$(TZ=Europe/Istanbul date +%H)
+          M=$(TZ=Europe/Istanbul date +%M)
+          NOW=$((10#$H * 60 + 10#$M))
+          if [ "$NOW" -lt 360 ]; then
+            echo "Ночная пауза (00:00-06:00 по Стамбулу): бот не запускается"
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          LEFT=$((1440 - NOW - 1))        # минут до полуночи
+          RUN_MIN=$(( LEFT < 50 ? LEFT : 50 ))
+          echo "Запуск на ${RUN_MIN} мин"
+          echo "active=true" >> "$GITHUB_OUTPUT"
+          echo "run_min=$RUN_MIN" >> "$GITHUB_OUTPUT"
+
+      - name: Queue next run
+        if: ${{ steps.window.outputs.active == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run smart_bot_2.yml --ref "${{ github.ref_name }}" \
+            && echo "следующий запуск поставлен в очередь" \
+            || echo "не удалось поставить следующий запуск (его поставит cron)"
+
+      - name: Setup Python
+        if: ${{ steps.window.outputs.active == 'true' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        if: ${{ steps.window.outputs.active == 'true' }}
+        run: pip install ccxt pandas numpy requests pyyaml
+
+      - name: Restore state and journal
+        if: ${{ steps.window.outputs.active == 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            fvg_ob_state.json
+            fvg_ob_journal.csv
+          key: fvg-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fvg-state-
+
+      - name: Run bot
+        if: ${{ steps.window.outputs.active == 'true' }}
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_MINUTES: ${{ steps.window.outputs.run_min }}
+        run: |
+          # timeout шлёт SIGINT по истечении времени, бот корректно выходит (код 124 - ожидаемо).
+          timeout -s INT "${RUN_MINUTES}m" python smart_bot_2.py || code=$?
+          echo "bot exit code: ${code:-0}"
+          [ "${code:-0}" -eq 0 ] || [ "${code:-0}" -eq 124 ]
+
+      - name: Save state and journal
+        if: ${{ !cancelled() && steps.window.outputs.active == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            fvg_ob_state.json
+            fvg_ob_journal.csv
+          key: fvg-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload journal and log
+        if: ${{ !cancelled() && steps.window.outputs.active == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fvg-ob-journal-${{ github.run_id }}
+          path: |
+            fvg_ob_journal.csv
+            fvg_ob_bot.log
+          if-no-files-found: ignore
+          retention-days: 30
