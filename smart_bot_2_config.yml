@@ -43,7 +43,7 @@ JOURNAL_FILE: fvg_ob_journal.csv
 LOG_FILE: fvg_ob_bot.log
 LOG_LEVEL: INFO
 RUN_ONCE: false
-RESET_TOKEN: "reset-2"        # поменяйте значение (например reset-3), чтобы один раз сбросить всё и начать с No:1
+RESET_TOKEN: "reset-3"        # поменяйте значение (например reset-3), чтобы один раз сбросить всё и начать с No:1
 REPORT_HOUR: 21                  # итог запуска в Telegram раз в сутки в этот час (Стамбул)
 BOT_NAME: "Smart bot 2.0"           # имя бота в отчётах
 TP1_MIN_RR: 0.5                # минимальный RR для TP1 (первый уровень Фибо, обычно 1.0)
