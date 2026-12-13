@@ -6,7 +6,7 @@ TELEGRAM_CHAT_ID: ""
 
 # ---------------- Биржи и монеты ----------------
 EXCHANGES: mexc,bingx,okx,kucoinfutures,hyperliquid
-MAX_SYMBOLS: 25                 # самые ликвидные USDT-перпетуалы на каждой бирже
+MAX_SYMBOLS: 50                 # самые ликвидные USDT-перпетуалы на каждой бирже
 MIN_VOLUME: 3000000             # суточный объём, USDT
 MAX_SPREAD_PCT: 0.15
 SCAN_SECONDS: 60
